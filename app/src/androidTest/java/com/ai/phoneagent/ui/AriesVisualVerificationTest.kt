@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +33,7 @@ import com.ai.phoneagent.core.designsystem.theme.ThemeMode
 import com.ai.phoneagent.core.designsystem.theme.ariesHomeBackground
 import com.ai.phoneagent.core.designsystem.theme.glass.AriesLiquidButton
 import com.ai.phoneagent.core.designsystem.theme.glass.AriesLiquidCircleButton
+import com.ai.phoneagent.ui.home.HomeScreen
 import com.ai.phoneagent.ui.inputbar.InputBar
 import com.ai.phoneagent.ui.inputbar.InputState
 import java.io.File
@@ -90,6 +93,49 @@ class AriesVisualVerificationTest {
         compose.onNodeWithTag("enabled").performTouchInput { up() }
         compose.onNodeWithTag("disabled").performTouchInput { down(center); up() }
         assertEquals(0, disabledClicks)
+    }
+
+    @Test
+    fun lightForestComposerFadesIntoItsLocalScrim() {
+        var theme by mutableStateOf(ThemeColorStyle.FOREST)
+        compose.setContent {
+            AriesMaterialTheme(themeMode = ThemeMode.LIGHT, themeColorStyle = theme) {
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().ariesHomeBackground()) {
+                    HomeScreen(
+                        drawerState = rememberDrawerState(DrawerValue.Closed),
+                        drawerGesturesEnabled = false,
+                        onOpenDrawer = {},
+                        drawerSearchQuery = "",
+                        drawerItems = emptyList(),
+                        drawerEmptyMessage = "",
+                        onDrawerSearchQueryChange = {},
+                        onDrawerConversationClick = {},
+                        onDrawerConversationLongClick = {},
+                        onDrawerSettingsClick = {},
+                        transcriptPaneContent = { _, _, _, _ -> },
+                        inputBarContent = { PreviewInput(InputState.Typing, "检查胶囊遮罩") },
+                        aiNoticeText = "",
+                        contentAlpha = 1f,
+                        contentScale = 1f,
+                    )
+                }
+            }
+        }
+        save("forest-home-light")
+        val forest = homeComposerEdgePixels()
+        assertEquals(android.graphics.Color.WHITE, forest.last())
+        org.junit.Assert.assertTrue("The forest scrim should be visible around the composer", forest.distinct().size > 5)
+        org.junit.Assert.assertTrue("The forest scrim should fade into the navigation area", forest.zipWithNext().all { (a, b) ->
+            kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b)) <= 2
+        })
+        compose.runOnIdle { theme = ThemeColorStyle.OCEAN }
+        save("ocean-home-light")
+        assertEquals(listOf(android.graphics.Color.WHITE), homeComposerEdgePixels().distinct())
+    }
+
+    private fun homeComposerEdgePixels(): List<Int> {
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        return (bitmap.height * 3 / 4 until bitmap.height).map { y -> bitmap.getPixel(4, y) }
     }
 
     @androidx.compose.runtime.Composable

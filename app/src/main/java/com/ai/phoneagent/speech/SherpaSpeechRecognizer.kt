@@ -220,7 +220,7 @@ class SherpaSpeechRecognizer(private val context: Context) {
      */
     private val sessionExecutor: ExecutorService =
             Executors.newSingleThreadExecutor { runnable ->
-                Thread(runnable, "sherpa-ncnn-session").apply { isDaemon = true }
+                Thread(runnable, "sherpa-onnx-session").apply { isDaemon = true }
             }
 
     /** 主线程回调派发器：所有 listener 回调统一投递到主线程。 */
@@ -277,7 +277,7 @@ class SherpaSpeechRecognizer(private val context: Context) {
 
                         val created = createRecognizer()
                         if (!created || recognizer == null) {
-                            Log.e(TAG, "Failed to create sherpa-ncnn recognizer")
+                            Log.e(TAG, "Failed to create sherpa-onnx recognizer")
                             if (lastInitializationError == null) {
                                 lastInitializationError = "模型文件缺失或加载失败"
                             }
@@ -290,7 +290,7 @@ class SherpaSpeechRecognizer(private val context: Context) {
                         true
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to initialize sherpa-ncnn", e)
+                    Log.e(TAG, "Failed to initialize sherpa-onnx", e)
                     lastInitializationError = e.message?.let { "初始化异常：$it" } ?: "初始化异常"
                     false
                 }

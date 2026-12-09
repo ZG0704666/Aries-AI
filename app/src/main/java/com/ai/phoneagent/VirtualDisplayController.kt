@@ -48,6 +48,7 @@ object VirtualDisplayController {
 
     private const val TAG = "AriesVirtualDisplay"
 
+    @Volatile private var displayGeneration = 0L
     @Volatile private var activeDisplayId: Int? = null
     @Volatile private var virtualDisplayEngine: ShizukuVirtualDisplayEngine? = null
 
@@ -86,6 +87,15 @@ object VirtualDisplayController {
 
     /** 获取当前活动的 displayId */
     fun getDisplayId(): Int? = activeDisplayId
+
+    internal fun generation(): Long = displayGeneration
+
+    internal fun latestFrameTime(): Long = engine().getLatestFrameTimeMs()
+
+    @Synchronized
+    internal fun cleanupSession(context: Context, displayId: Int, generation: Long) {
+        if (activeDisplayId == displayId && displayGeneration == generation) cleanup(context)
+    }
 
     /** 获取虚拟屏内容尺寸（用于坐标换算/预览比例） 优先使用 GL dispatcher 的最新 content size；若不可用则回退到 VirtualDisplayConfig。 */
     fun getContentSizeBestEffort(context: Context? = null): Pair<Int, Int> {
@@ -157,6 +167,7 @@ object VirtualDisplayController {
         if (r.isSuccess) {
             val did = r.getOrNull()
             Log.i(TAG, "VirtualDisplay created successfully: displayId=$did")
+            displayGeneration++
             activeDisplayId = did
 
             // 完全隔离模式：不启动 IME 强制锁焦（会持续把焦点抢回虚拟屏）
@@ -264,14 +275,14 @@ object VirtualDisplayController {
 
     private val asyncInputInjector by lazy { VirtualAsyncInputInjector() }
 
-    /** 注入点击事件（best-effort） */
+    /** 注入点击事件（best-effort）。@return 是否已发起注入（不代表事件已生效；异步注入无法回报）。 */
     @JvmStatic
-    fun injectTapBestEffort(displayId: Int, x: Int, y: Int) {
-        if (displayId <= 0) return
-        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return
+    fun injectTapBestEffort(displayId: Int, x: Int, y: Int): Boolean {
+        if (displayId <= 0) return false
+        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return false
 
         val downTime = SystemClock.uptimeMillis()
-        runCatching {
+        return runCatching {
             asyncInputInjector.injectSingleTouchAsync(
                     displayId,
                     downTime,
@@ -286,7 +297,8 @@ object VirtualDisplayController {
                     y.toFloat(),
                     android.view.MotionEvent.ACTION_UP
             )
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 注入滑动事件（best-effort） */
@@ -298,13 +310,13 @@ object VirtualDisplayController {
             endX: Int,
             endY: Int,
             durationMs: Long
-    ) {
-        if (displayId <= 0) return
-        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return
+    ): Boolean {
+        if (displayId <= 0) return false
+        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return false
 
         val downTime = SystemClock.uptimeMillis()
         val dur = durationMs.coerceAtLeast(1)
-        runCatching {
+        return runCatching {
             asyncInputInjector.injectSingleTouchAsync(
                     displayId,
                     downTime,
@@ -337,18 +349,19 @@ object VirtualDisplayController {
                     endY.toFloat(),
                     android.view.MotionEvent.ACTION_UP
             )
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 注入长按事件（best-effort） */
     @JvmStatic
-    fun injectLongPressBestEffort(displayId: Int, x: Int, y: Int, durationMs: Long) {
-        if (displayId <= 0) return
-        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return
+    fun injectLongPressBestEffort(displayId: Int, x: Int, y: Int, durationMs: Long): Boolean {
+        if (displayId <= 0) return false
+        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return false
 
         val downTime = SystemClock.uptimeMillis()
         val holdMs = durationMs.coerceAtLeast(1L)
-        runCatching {
+        return runCatching {
             asyncInputInjector.injectSingleTouchAsync(
                     displayId,
                     downTime,
@@ -366,15 +379,16 @@ object VirtualDisplayController {
                     y.toFloat(),
                     android.view.MotionEvent.ACTION_UP
             )
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 注入返回事件（best-effort） */
     @JvmStatic
-    fun injectBackBestEffort(displayId: Int) {
-        if (displayId <= 0) return
-        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return
-        runCatching {
+    fun injectBackBestEffort(displayId: Int): Boolean {
+        if (displayId <= 0) return false
+        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return false
+        return runCatching {
             asyncInputInjector.injectKeyEventAsync(
                     displayId,
                     KeyEvent.KEYCODE_BACK,
@@ -385,15 +399,16 @@ object VirtualDisplayController {
                     KeyEvent.KEYCODE_BACK,
                     KeyEvent.ACTION_UP
             )
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 注入 Home 事件（best-effort） */
     @JvmStatic
-    fun injectHomeBestEffort(displayId: Int) {
-        if (displayId <= 0) return
-        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return
-        runCatching {
+    fun injectHomeBestEffort(displayId: Int): Boolean {
+        if (displayId <= 0) return false
+        if (!ShizukuBridge.pingBinder() || !ShizukuBridge.hasPermission()) return false
+        return runCatching {
             asyncInputInjector.injectKeyEventAsync(
                     displayId,
                     KeyEvent.KEYCODE_HOME,
@@ -404,7 +419,8 @@ object VirtualDisplayController {
                     KeyEvent.KEYCODE_HOME,
                     KeyEvent.ACTION_UP
             )
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 注入 粘贴 (Ctrl+V) 事件（best-effort） 用于虚拟屏上的文本输入：先设置剪贴板，再模拟 Ctrl+V 粘贴 */

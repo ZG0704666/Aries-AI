@@ -2,8 +2,8 @@ package com.ai.phoneagent.core.automation
 
 /** 任务执行状态；isTerminal 表示已进入不再变化的终态。 */
 enum class TaskStatus {
-    RUNNING, PAUSE_REQUESTED, PAUSED, SUCCEEDED, FAILED, CANCELLED;
-    val isTerminal: Boolean get() = this == SUCCEEDED || this == FAILED || this == CANCELLED
+    RUNNING, PAUSE_REQUESTED, PAUSED, SUCCEEDED, MODEL_REPORTED_COMPLETE, FAILED, CANCELLED, STOP;
+    val isTerminal: Boolean get() = this == SUCCEEDED || this == MODEL_REPORTED_COMPLETE || this == FAILED || this == CANCELLED || this == STOP
 }
 
 /** 一次自动化任务运行的快照：目标、起止时间、状态、步数与日志。 */

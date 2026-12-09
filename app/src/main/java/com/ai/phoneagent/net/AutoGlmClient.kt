@@ -18,11 +18,20 @@
 package com.ai.phoneagent.net
 
 import com.ai.phoneagent.core.common.AppJson
+import com.ai.phoneagent.core.automation.AutomationRequestFailure
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
+import okhttp3.EventListener
+import okhttp3.Response
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.logging.HttpLoggingInterceptor
@@ -571,6 +580,111 @@ object AutoGlmClient {
                                 frequencyPenalty = frequencyPenalty,
                         )
                         .getOrNull()
+
+        private class AutomationRequestEvents(private val onTransfer: (Boolean?, Long) -> Unit) : EventListener() {
+                @Volatile var sent = false
+                private var openedConnection = false
+                private var reusedConnection: Boolean? = null
+
+                override fun connectStart(call: Call, address: java.net.InetSocketAddress, proxy: java.net.Proxy) {
+                        openedConnection = true
+                }
+
+                override fun connectionAcquired(call: Call, connection: okhttp3.Connection) {
+                        reusedConnection = !openedConnection
+                }
+
+                override fun requestHeadersStart(call: Call) { sent = true }
+
+                override fun requestBodyEnd(call: Call, byteCount: Long) {
+                        onTransfer(reusedConnection, byteCount)
+                }
+        }
+
+        private val automationClient by lazy {
+                SharedHttpClient.instance.newBuilder()
+                        .retryOnConnectionFailure(false)
+                        .followRedirects(false)
+                        .followSslRedirects(false)
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .eventListenerFactory { call ->
+                                call.request().tag(AutomationRequestEvents::class.java) ?: EventListener.NONE
+                        }
+                        .build()
+        }
+
+        internal suspend fun requestAutomationAction(
+                apiKey: String,
+                baseUrl: String,
+                model: String,
+                messages: List<ChatRequestMessage>,
+                config: com.ai.phoneagent.core.config.AgentConfiguration,
+                onTransfer: (Boolean?, Long) -> Unit = { _, _ -> },
+        ): String = suspendCancellableCoroutine { continuation ->
+                val events = AutomationRequestEvents(onTransfer)
+                val payload = ChatRequest(
+                        model = resolveModel(model), messages = messages, stream = false,
+                        temperature = config.temperature, max_tokens = config.maxTokens,
+                        top_p = config.topP, frequency_penalty = config.frequencyPenalty,
+                )
+                val body = AppJson.encodeToString(payload).toRequestBody("application/json; charset=utf-8".toMediaType())
+                val oneShotBody = object : RequestBody() {
+                        override fun contentType() = body.contentType()
+                        override fun contentLength() = body.contentLength()
+                        override fun isOneShot() = true
+                        override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+                }
+                val request = Request.Builder().url(normalizeBaseUrl(baseUrl) + "chat/completions")
+                        .tag(AutomationRequestEvents::class.java, events)
+                        .header("Content-Type", "application/json")
+                        .apply {
+                                val key = normalizeApiKey(apiKey)
+                                if (key.isNotBlank()) header("Authorization", "Bearer $key")
+                        }
+                        .post(oneShotBody)
+                        .build()
+                val call = automationClient.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                                val transient = e is java.net.ConnectException || e is java.net.SocketTimeoutException ||
+                                        e is java.net.UnknownHostException || e is java.net.NoRouteToHostException
+                                continuation.resumeWithException(AutomationRequestFailure(
+                                        retryable = !events.sent && transient,
+                                        message = "模型连接失败", cause = e,
+                                ))
+                        }
+
+                        override fun onResponse(call: Call, response: Response) {
+                                try {
+                                        val text = response.use {
+                                                if (!it.isSuccessful) throw AutomationRequestFailure(
+                                                        retryable = it.code in setOf(429, 500, 502, 503, 504),
+                                                        retryAfterMs = parseAutomationRetryAfter(it.header("Retry-After")),
+                                                        message = "HTTP ${it.code}",
+                                                )
+                                                val body = it.body?.string().orEmpty()
+                                                AppJson.decodeFromString<ChatResponse>(body)
+                                                        .choices?.firstOrNull()?.message?.content?.takeIf(String::isNotBlank)
+                                                        ?: throw IOException("模型无回复")
+                                        }
+                                        continuation.resume(text)
+                                } catch (e: Exception) {
+                                        continuation.resumeWithException(if (e is IOException) e else IOException("模型响应格式无效", e))
+                                }
+                        }
+                })
+        }
+
+        private fun parseAutomationRetryAfter(value: String?): Long? {
+                if (value == null) return null
+                value.trim().toLongOrNull()?.let { return it.coerceIn(0, Long.MAX_VALUE / 1000) * 1000 }
+                return runCatching {
+                        val deadline = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                                .toInstant().toEpochMilli()
+                        (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                }.getOrNull()
+        }
 
         /** 发送非流式对话并以 [Result] 返回正文或错误。 */
         suspend fun sendChatResult(

@@ -17,6 +17,7 @@
  */
 package com.ai.phoneagent.core.executor
 
+import com.ai.phoneagent.core.automation.DispatchResult
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
@@ -25,9 +26,12 @@ import com.ai.phoneagent.LaunchProxyActivity
 import com.ai.phoneagent.PhoneAgentAccessibilityService
 import com.ai.phoneagent.ShizukuBridge
 import com.ai.phoneagent.VirtualDisplayController
+import com.ai.phoneagent.R
 import com.ai.phoneagent.core.agent.ParsedAgentAction
+import com.ai.phoneagent.core.automation.ScreenSnapshot
 import com.ai.phoneagent.core.config.AgentConfiguration
 import com.ai.phoneagent.core.input.AppClipboardTransaction
+import com.ai.phoneagent.core.security.SafetyPolicyStore
 import com.ai.phoneagent.core.tools.AppPackageManager
 import com.ai.phoneagent.core.utils.ActionUtils
 import kotlinx.coroutines.delay
@@ -50,6 +54,56 @@ class ActionExecutor(
         private const val TAG = "ActionExecutor"
     }
 
+    private var sessionDisplay: Int? = null
+    private var sessionGuard: (() -> Boolean)? = null
+    private var sessionPackage: String? = null
+    private var sessionRejection: DispatchResult? = null
+
+    internal suspend fun executeSession(
+        action: ParsedAgentAction,
+        service: PhoneAgentAccessibilityService?,
+        snapshot: ScreenSnapshot?,
+        width: Int,
+        height: Int,
+        displayId: Int,
+        packageName: String?,
+        guard: () -> Boolean,
+        log: (String) -> Unit,
+    ): DispatchResult {
+        sessionDisplay = displayId
+        sessionPackage = packageName
+        sessionGuard = guard
+        sessionRejection = null
+        return try {
+            if (execute(action, service, snapshot, snapshot?.text.orEmpty(), width, height, log)) {
+                DispatchResult.DISPATCHED
+            } else sessionRejection ?: DispatchResult.UNKNOWN
+        } finally {
+            sessionDisplay = null
+            sessionPackage = null
+            sessionGuard = null
+        }
+    }
+
+    private fun mayDispatch(): Boolean {
+        if (sessionGuard?.invoke() != false) return true
+        sessionRejection = DispatchResult.STALE
+        return false
+    }
+
+    private fun refuseSession(): Boolean {
+        sessionRejection = DispatchResult.REFUSED
+        return false
+    }
+
+    private suspend fun legacyDelay(ms: Long) {
+        if (sessionDisplay == null) delay(ms)
+    }
+
+    private suspend fun legacyAwait(service: PhoneAgentAccessibilityService, baseline: Long, timeoutMs: Long) {
+        if (sessionDisplay == null) service.awaitWindowEvent(baseline, timeoutMs)
+    }
+
     private var shizukuAutoFocusConsumed = false
 
     private val editableFocusedNodeRegex =
@@ -64,6 +118,7 @@ class ActionExecutor(
 
     /** 当前是否处于虚拟屏执行模式 */
     private fun isVirtualDisplayMode(): Boolean {
+        sessionDisplay?.let { return it > 0 }
         return config.useBackgroundVirtualDisplay &&
                 VirtualDisplayController.shouldUseVirtualDisplay &&
                 VirtualDisplayController.isVirtualDisplayStarted()
@@ -71,7 +126,7 @@ class ActionExecutor(
 
     /** 获取虚拟屏 displayId；若不可用返回 -1 */
     private fun getVirtualDisplayId(): Int {
-        return VirtualDisplayController.getDisplayId() ?: -1
+        return sessionDisplay ?: VirtualDisplayController.getDisplayId() ?: -1
     }
 
     private fun shouldUseShizukuInteraction(): Boolean {
@@ -88,6 +143,10 @@ class ActionExecutor(
         val direct = ShizukuBridge.execResult("input tap $x $y")
         if (direct.exitCode == 0) return true
 
+        if (sessionDisplay != null) {
+            onLog("Shizuku 点击结果未确认: exitCode=${direct.exitCode}")
+            return false
+        }
         val fallback = ShizukuBridge.execResult("input swipe $x $y $x $y 1")
         if (fallback.exitCode == 0) return true
 
@@ -177,10 +236,66 @@ class ActionExecutor(
             screenW: Int,
             screenH: Int,
             onLog: (String) -> Unit
+    ): Boolean = execute(action, service, null, uiDump, screenW, screenH, onLog)
+
+    /** 安全策略适用的写入类动作。 */
+    private val WRITE_ACTIONS = setOf(
+            "type", "input", "text", "type_name", "tap", "click", "press",
+            "longpress", "long_press", "doubletap", "double_tap", "swipe", "scroll",
+            "clipboard", "notify",
+    )
+
+    /**
+     * 确认回调（由 [com.ai.phoneagent.UiAutomationAgent] 绑定到 `Control.confirm`）。
+     * 返回 true=用户确认；null/未绑定=不确认（安全侧拒绝）。
+     */
+    @Volatile var confirmHandler: (suspend (String) -> Boolean)? = null
+
+    private suspend fun askConfirm(message: String): Boolean =
+            confirmHandler?.invoke(message.take(config.confirmMessageMaxLength)) ?: false
+
+    /**
+     * 执行单条解析动作（带结构化屏幕快照，用于按 ID 寻址元素）。
+     * [snapshot] 为 null 时退化为坐标/选择器路径。
+     */
+    suspend fun execute(
+            action: ParsedAgentAction,
+            service: PhoneAgentAccessibilityService?,
+            snapshot: ScreenSnapshot?,
+            uiDump: String,
+            screenW: Int,
+            screenH: Int,
+            onLog: (String) -> Unit
     ): Boolean {
         val rawName = action.actionName ?: return false
         val name = rawName.trim().trim('"', '\'', ' ').lowercase()
         val nameKey = name.replace(" ", "")
+
+        val id = action.fields["id"]?.trim()?.toIntOrNull()
+
+        // 安全策略（参考 phone.SafetyGate）：写入类操作对黑名单应用直接阻断；confirm 应用请求用户确认。
+        if (nameKey in WRITE_ACTIONS) {
+            val policy = SafetyPolicyStore.current
+            val currentPkg = if (sessionDisplay != null) sessionPackage else service?.currentAppPackage()?.takeIf { it.isNotBlank() }
+            if (currentPkg != null && policy.isBlocked(currentPkg)) {
+                onLog("安全策略: 目标应用被策略限制（$currentPkg）")
+                return refuseSession()
+            }
+            if (currentPkg != null && policy.needsConfirm(currentPkg) &&
+                    !askConfirm("在 $currentPkg 执行「${nameKey}」需要确认，是否继续？")
+            ) {
+                onLog("安全策略: 目标应用需要确认，未确认（$currentPkg）")
+                return refuseSession()
+            }
+            // 危险操作关键词：命中时也请求确认（仍尊重 autoApprove 之外的显式确认回调）。
+            val actionText = (action.actionName.orEmpty() + " " + action.fields.values.joinToString(" ")).trim()
+            if (config.isDangerousKeyword(actionText) && !askConfirm("检测到危险操作关键词，是否继续执行「${nameKey}」？")) {
+                onLog("安全策略: 危险操作关键词未确认")
+                return refuseSession()
+            }
+        }
+
+        if (!mayDispatch()) return false
 
         return when (nameKey) {
             "launch",
@@ -196,19 +311,124 @@ class ActionExecutor(
             "type_name" -> executeType(action, service, uiDump, screenW, screenH, onLog)
             "tap",
             "click",
-            "press" -> executeTap(action, service, uiDump, screenW, screenH, onLog)
+            "press" ->
+                if (id != null) executeTapById(id, snapshot, service, onLog)
+                else executeTap(action, service, uiDump, screenW, screenH, onLog)
             "longpress",
-            "long_press",
-            "long press" -> executeLongPress(action, service, screenW, screenH, onLog)
+            "long_press" -> executeLongPress(action, service, screenW, screenH, onLog)
             "doubletap",
-            "double_tap",
-            "double tap" -> executeDoubleTap(action, service, screenW, screenH, onLog)
+            "double_tap" -> executeDoubleTap(action, service, screenW, screenH, onLog)
             "swipe",
             "scroll" -> executeSwipe(action, service, screenW, screenH, onLog)
             "take_over",
             "takeover" -> executeTakeOver(action, onLog)
+            "clipboard" -> executeClipboard(action, onLog)
+            "notify" -> executeNotify(action, onLog)
             "finish" -> true
             else -> false
+        }
+    }
+
+    // 懒获取：构造期不触达 getSystemService，避免 JVM 单测里 mock Context 返回非 ClipboardManager 导致 ClassCastException。
+    private val clipboardManager: android.content.ClipboardManager by lazy {
+        context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+    }
+
+    /** 剪贴板读写（参考 [phone.SystemActions] / reference clipboard 工具）。 */
+    private fun executeClipboard(action: ParsedAgentAction, onLog: (String) -> Unit): Boolean {
+        val setText = action.fields["set"]
+        if (!setText.isNullOrBlank()) {
+            clipboardManager.setPrimaryClip(android.content.ClipData.newPlainText("", setText))
+            onLog("执行操作: 剪贴板写入(${setText.take(20)})")
+            return true
+        }
+        val wantGet = action.fields["get"]?.trim()
+        if (wantGet != null && wantGet.isNotBlank() && !action.fields.containsKey("set")) {
+            val clip = clipboardManager.primaryClip
+            val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0)?.text?.toString().orEmpty() else ""
+            onLog("执行操作: 剪贴板读取（${text.take(20)}）")
+            return true
+        }
+        return false
+    }
+
+    /** 发送手机通知（参考 reference [phone.SystemActions] notify 工具）。 */
+    private fun executeNotify(action: ParsedAgentAction, onLog: (String) -> Unit): Boolean {
+        val title = action.fields["title"]?.trim().orEmpty()
+        val text = action.fields["text"]?.trim().orEmpty()
+        if (title.isBlank() && text.isBlank()) return false
+        val manager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
+                as android.app.NotificationManager
+        val channelId = "aries_agent"
+        if (manager.getNotificationChannel(channelId) == null) {
+            manager.createNotificationChannel(
+                    android.app.NotificationChannel(
+                            channelId, context.getString(R.string.automation_notify_channel),
+                            android.app.NotificationManager.IMPORTANCE_DEFAULT
+                    )
+            )
+        }
+        val notification =
+                android.app.Notification.Builder(context, channelId)
+                        .setContentTitle(title.ifBlank { context.getString(R.string.automation_notify_title) })
+                        .setContentText(text)
+                        .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                        .setAutoCancel(true)
+                        .build()
+        manager.notify(System.currentTimeMillis().toInt(), notification)
+        onLog("执行操作: 发送通知(${title.ifBlank { "—" }})")
+        return true
+    }
+
+    /**
+     * 按元素 ID 点击（参考 [a11y.MainScreenDriver.coordinateTarget] 的设计）。
+     * 元素不存在/坐标缺失时返回 false，由上层触发动作修复。
+     */
+    private suspend fun executeTapById(
+        id: Int,
+        snapshot: ScreenSnapshot?,
+        service: PhoneAgentAccessibilityService?,
+        onLog: (String) -> Unit
+    ): Boolean {
+        val element = snapshot?.element(id) ?: return refuseSession()
+        val bounds = element.bounds ?: return false
+        val x = bounds.centerX().toFloat()
+        val y = bounds.centerY().toFloat()
+        onLog("[执行] 点击元素#$id（$x,$y）")
+        return withAutomationOverlayHidden {
+            // fingerprint 重校验：点击前再读一次，元素已变化则拒绝，由上层触发修复（非虚拟屏）。
+            if (!isVirtualDisplayMode() && service != null) {
+                val stillThere = service.getScreenSnapshot(
+                        screenW = 0, screenH = 0, appLabel = null, previousKeys = null, background = false
+                ).elements.count { it.fingerprint == element.fingerprint } == 1
+                if (!stillThere) {
+                    onLog("[执行] 元素#$id 已变化，fingerprint 重校验失败")
+                    sessionRejection = DispatchResult.STALE
+                    return@withAutomationOverlayHidden false
+                }
+            }
+            if (!mayDispatch()) return@withAutomationOverlayHidden false
+            when {
+                isVirtualDisplayMode() -> {
+                    ensureVdFocus()
+                    val ok = VirtualDisplayController.injectTapBestEffort(getVirtualDisplayId(), x.toInt(), y.toInt())
+                    if (ok) legacyDelay(config.tapAwaitWindowTimeoutMs)
+                    ok
+                }
+                shouldUseShizukuInteraction() -> {
+                    val ok = runShizukuTapCommand(x.toInt(), y.toInt(), onLog)
+                    if (ok) legacyDelay(config.tapAwaitWindowTimeoutMs)
+                    ok
+                }
+                service != null -> {
+                    val ok = service.clickAwait(x, y)
+                    legacyAwait(service, service.lastWindowEventTime(), config.tapAwaitWindowTimeoutMs
+                    )
+                    ok
+                }
+                else -> false
+            }
         }
     }
 
@@ -302,6 +522,21 @@ class ActionExecutor(
             return false
         }
 
+        // 安全策略：启动的目标应用也需过 deny/confirm（不只是当前前台应用）。
+        if (pkgName.isNotBlank()) {
+            val policy = SafetyPolicyStore.current
+            if (policy.isBlocked(pkgName)) {
+                onLog("安全策略: 启动目标被策略限制（$pkgName）")
+                return refuseSession()
+            }
+            if (policy.needsConfirm(pkgName) && !askConfirm("启动 $pkgName 需要确认，是否继续？")) {
+                onLog("安全策略: 启动目标需要确认，未确认（$pkgName）")
+                return refuseSession()
+            }
+        }
+
+        if (!mayDispatch()) return false
+
         intent.addFlags(
                 android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
                         android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION or
@@ -316,16 +551,13 @@ class ActionExecutor(
                 if (!launched) {
                     return false
                 }
-                delay(config.launchActionDelayMs)
+                legacyDelay(config.launchActionDelayMs)
             } else {
                 LaunchProxyActivity.launch(context, intent)
             }
 
             beforeTime?.let { t ->
-                service?.awaitWindowEvent(
-                        t,
-                        timeoutMs = config.appLaunchWaitTimeoutMs
-                )
+                service?.let { legacyAwait(it, t, config.appLaunchWaitTimeoutMs) }
             }
             true
         } catch (e: Exception) {
@@ -396,7 +628,8 @@ class ActionExecutor(
                         listOf("am", "start", "--display", displayId.toString()) + activityArgs
                 )
 
-        for (args in candidates) {
+        for (args in if (sessionDisplay != null) candidates.take(1) else candidates) {
+            if (!mayDispatch()) return false
             val result = ShizukuBridge.execResultArgs(args)
             if (result.exitCode == 0) return true
         }
@@ -425,21 +658,21 @@ class ActionExecutor(
         onLog("执行操作: 返回")
         if (isVirtualDisplayMode()) {
             ensureVdFocus()
-            VirtualDisplayController.injectBackBestEffort(getVirtualDisplayId())
-            delay(config.backAwaitWindowTimeoutMs)
+            if (!VirtualDisplayController.injectBackBestEffort(getVirtualDisplayId())) return false
+            legacyDelay(config.backAwaitWindowTimeoutMs)
             return true
         }
 
         if (shouldUseShizukuInteraction()) {
             val ok = runShizukuKeyEventCommand("KEYCODE_BACK", onLog)
-            if (ok) delay(config.backAwaitWindowTimeoutMs)
+            if (ok) legacyDelay(config.backAwaitWindowTimeoutMs)
             return ok
         }
 
         if (service != null) {
             val beforeTime = service.lastWindowEventTime()
             val performed = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-            service.awaitWindowEvent(beforeTime, timeoutMs = config.backAwaitWindowTimeoutMs)
+            legacyAwait(service, beforeTime, config.backAwaitWindowTimeoutMs)
             return performed
         }
 
@@ -454,21 +687,21 @@ class ActionExecutor(
         onLog("执行操作: 回到主页")
         if (isVirtualDisplayMode()) {
             ensureVdFocus()
-            VirtualDisplayController.injectHomeBestEffort(getVirtualDisplayId())
-            delay(config.homeAwaitWindowTimeoutMs)
+            if (!VirtualDisplayController.injectHomeBestEffort(getVirtualDisplayId())) return false
+            legacyDelay(config.homeAwaitWindowTimeoutMs)
             return true
         }
 
         if (shouldUseShizukuInteraction()) {
             val ok = runShizukuKeyEventCommand("KEYCODE_HOME", onLog)
-            if (ok) delay(config.homeAwaitWindowTimeoutMs)
+            if (ok) legacyDelay(config.homeAwaitWindowTimeoutMs)
             return ok
         }
 
         if (service != null) {
             val beforeTime = service.lastWindowEventTime()
             val performed = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            service.awaitWindowEvent(beforeTime, timeoutMs = config.homeAwaitWindowTimeoutMs)
+            legacyAwait(service, beforeTime, config.homeAwaitWindowTimeoutMs)
             return performed
         }
 
@@ -528,6 +761,12 @@ class ActionExecutor(
         }
 
         val inputText = readField(action.fields, "text").orEmpty()
+        if (sessionDisplay != null) {
+            val display = sessionDisplay ?: return false
+            if (service?.hasAutomationInputFocus(display) != true) return refuseSession()
+            if (!mayDispatch()) return false
+            return service.setAutomationFocusedText(display, inputText)
+        }
         val isAsciiInput = isAsciiOnlyText(inputText)
         val resourceId = readField(action.fields, "resourceId", "resource_id", "resourceid")
         val contentDesc = readField(action.fields, "contentDesc", "content_desc", "contentdesc")
@@ -615,9 +854,7 @@ class ActionExecutor(
                         ok = service.setTextOnFocused(inputText)
                     }
                 }
-                service.awaitWindowEvent(
-                        service.lastWindowEventTime(),
-                        timeoutMs = config.typeAwaitWindowTimeoutMs
+                legacyAwait(service, service.lastWindowEventTime(), config.typeAwaitWindowTimeoutMs
                 )
             }
             if (!ok && !isAsciiInput) {
@@ -626,7 +863,7 @@ class ActionExecutor(
             if (!ok) {
                 onLog("虚拟屏输入失败")
             }
-            delay(config.typeAwaitWindowTimeoutMs)
+            legacyDelay(config.typeAwaitWindowTimeoutMs)
             return ok
         }
 
@@ -660,9 +897,7 @@ class ActionExecutor(
                 }
             }
 
-            service.awaitWindowEvent(
-                    service.lastWindowEventTime(),
-                    timeoutMs = config.typeAwaitWindowTimeoutMs
+            legacyAwait(service, service.lastWindowEventTime(), config.typeAwaitWindowTimeoutMs
             )
             if (!ok && !isAsciiInput) {
                 onLog("Type中文失败：下一步不要再输出Type，请直接Tap软键盘上的目标字键")
@@ -706,7 +941,7 @@ class ActionExecutor(
                 }
             }
         }
-        delay(config.typeAwaitWindowTimeoutMs)
+        legacyDelay(config.typeAwaitWindowTimeoutMs)
         return true
     }
 
@@ -761,9 +996,7 @@ class ActionExecutor(
 
         if (selectorOk) {
             if (service != null) {
-                service.awaitWindowEvent(
-                        service.lastWindowEventTime(),
-                        timeoutMs = config.tapAwaitWindowTimeoutMs
+                legacyAwait(service, service.lastWindowEventTime(), config.tapAwaitWindowTimeoutMs
                 )
             }
             return true
@@ -781,31 +1014,27 @@ class ActionExecutor(
 
         if (isVirtualDisplayMode()) {
             ensureVdFocus()
-            VirtualDisplayController.injectTapBestEffort(
-                    getVirtualDisplayId(),
-                    x.toInt(),
-                    y.toInt()
-            )
-            delay(config.tapAwaitWindowTimeoutMs)
-            return true
+            if (!mayDispatch()) return false
+            val dispatched = VirtualDisplayController.injectTapBestEffort(getVirtualDisplayId(), x.toInt(), y.toInt())
+            if (dispatched) legacyDelay(config.tapAwaitWindowTimeoutMs)
+            return dispatched
         }
 
         return withAutomationOverlayHidden {
+            if (!mayDispatch()) return@withAutomationOverlayHidden false
             if (shouldUseShizukuInteraction()) {
                 val ok = runShizukuTapCommand(x.toInt(), y.toInt(), onLog)
                 if (!ok) {
                     onLog("Shizuku 点击失败")
                     return@withAutomationOverlayHidden false
                 }
-                delay(config.tapAwaitWindowTimeoutMs)
+                legacyDelay(config.tapAwaitWindowTimeoutMs)
                 return@withAutomationOverlayHidden true
             }
 
             if (service != null) {
                 val clicked = service.clickAwait(x, y)
-                service.awaitWindowEvent(
-                        service.lastWindowEventTime(),
-                        timeoutMs = config.tapAwaitWindowTimeoutMs
+                legacyAwait(service, service.lastWindowEventTime(), config.tapAwaitWindowTimeoutMs
                 )
                 return@withAutomationOverlayHidden clicked
             }
@@ -830,37 +1059,35 @@ class ActionExecutor(
         if (isVirtualDisplayMode()) {
             ensureVdFocus()
             val displayId = getVirtualDisplayId()
-            VirtualDisplayController.injectLongPressBestEffort(
+            val dispatched = VirtualDisplayController.injectLongPressBestEffort(
                     displayId,
                     x.toInt(),
                     y.toInt(),
                     config.longPressDurationMs
             )
-            delay(config.tapAwaitWindowTimeoutMs)
-            return true
+            legacyDelay(config.tapAwaitWindowTimeoutMs)
+            return dispatched
         }
 
         val useShizuku = shouldUseShizukuInteraction()
         val ok = withAutomationOverlayHidden {
+            if (!mayDispatch()) return@withAutomationOverlayHidden false
             if (useShizuku) {
                 val r = runShizukuLongPressCommand(x.toInt(), y.toInt(), config.longPressDurationMs, onLog)
                 if (!r) onLog("Shizuku 长按失败")
-                if (r) delay(config.tapAwaitWindowTimeoutMs)
+                if (r) legacyDelay(config.tapAwaitWindowTimeoutMs)
                 return@withAutomationOverlayHidden r
             }
 
             if (service != null) {
-                service.clickAwait(x, y, durationMs = config.longPressDurationMs)
-                return@withAutomationOverlayHidden true
+                return@withAutomationOverlayHidden service.clickAwait(x, y, durationMs = config.longPressDurationMs)
             }
 
             onLog("无法执行长按：无可用执行通道")
             false
         }
         if (ok && !useShizuku && service != null) {
-            service.awaitWindowEvent(
-                    service.lastWindowEventTime(),
-                    timeoutMs = config.tapAwaitWindowTimeoutMs
+            legacyAwait(service, service.lastWindowEventTime(), config.tapAwaitWindowTimeoutMs
             )
         }
         return ok
@@ -881,19 +1108,26 @@ class ActionExecutor(
         if (isVirtualDisplayMode()) {
             ensureVdFocus()
             val displayId = getVirtualDisplayId()
-            VirtualDisplayController.injectTapBestEffort(displayId, x.toInt(), y.toInt())
+            if (!VirtualDisplayController.injectTapBestEffort(displayId, x.toInt(), y.toInt())) return false
             delay(config.doubleTapIntervalMs)
-            VirtualDisplayController.injectTapBestEffort(displayId, x.toInt(), y.toInt())
-            delay(config.tapAwaitWindowTimeoutMs)
-            return true
+            if (!mayDispatch()) {
+                sessionRejection = DispatchResult.UNKNOWN
+                return false
+            }
+            return VirtualDisplayController.injectTapBestEffort(displayId, x.toInt(), y.toInt())
         }
 
         val useShizuku = shouldUseShizukuInteraction()
         val ok = withAutomationOverlayHidden {
+            if (!mayDispatch()) return@withAutomationOverlayHidden false
             if (useShizuku) {
                 var ok1 = runShizukuTapCommand(x.toInt(), y.toInt(), onLog)
                 if (ok1) {
                     delay(config.doubleTapIntervalMs)
+                    if (!mayDispatch()) {
+                        sessionRejection = DispatchResult.UNKNOWN
+                        return@withAutomationOverlayHidden false
+                    }
                     ok1 = runShizukuTapCommand(x.toInt(), y.toInt(), onLog)
                 } else {
                     onLog("Shizuku 双击首击失败")
@@ -906,15 +1140,16 @@ class ActionExecutor(
                 return@withAutomationOverlayHidden false
             }
 
-            val ok1 = service.clickAwait(x, y, durationMs = config.clickDurationMs)
+            if (!service.clickAwait(x, y, durationMs = config.clickDurationMs)) return@withAutomationOverlayHidden false
             delay(config.doubleTapIntervalMs)
-            val ok2 = service.clickAwait(x, y, durationMs = config.clickDurationMs)
-            ok1 && ok2
+            if (!mayDispatch()) {
+                sessionRejection = DispatchResult.UNKNOWN
+                return@withAutomationOverlayHidden false
+            }
+            service.clickAwait(x, y, durationMs = config.clickDurationMs)
         }
         if (ok && !useShizuku && service != null) {
-            service.awaitWindowEvent(
-                    service.lastWindowEventTime(),
-                    timeoutMs = config.tapAwaitWindowTimeoutMs
+            legacyAwait(service, service.lastWindowEventTime(), config.tapAwaitWindowTimeoutMs
             )
         }
         return ok
@@ -953,7 +1188,7 @@ class ActionExecutor(
 
         if (isVirtualDisplayMode()) {
             ensureVdFocus()
-            VirtualDisplayController.injectSwipeBestEffort(
+            val dispatched = VirtualDisplayController.injectSwipeBestEffort(
                     getVirtualDisplayId(),
                     sx.toInt(),
                     sy.toInt(),
@@ -961,12 +1196,13 @@ class ActionExecutor(
                     ey.toInt(),
                     dur
             )
-            delay(config.swipeAwaitWindowTimeoutMs)
-            return true
+            legacyDelay(config.swipeAwaitWindowTimeoutMs)
+            return dispatched
         }
 
         val useShizuku = shouldUseShizukuInteraction()
         val ok = withAutomationOverlayHidden {
+            if (!mayDispatch()) return@withAutomationOverlayHidden false
             if (useShizuku) {
                 val r = runShizukuSwipeCommand(
                         sx.toInt(),
@@ -980,25 +1216,22 @@ class ActionExecutor(
                     onLog("Shizuku 滑动失败")
                     return@withAutomationOverlayHidden false
                 }
-                delay(config.swipeAwaitWindowTimeoutMs)
+                legacyDelay(config.swipeAwaitWindowTimeoutMs)
                 return@withAutomationOverlayHidden true
             }
 
             if (service != null) {
-                service.swipeAwait(sx, sy, ex, ey, dur)
-                return@withAutomationOverlayHidden true
+                return@withAutomationOverlayHidden service.swipeAwait(sx, sy, ex, ey, dur)
             }
 
             onLog("无法执行滑动：无可用执行通道")
             false
         }
         if (ok && !useShizuku && service != null) {
-            service.awaitWindowEvent(
-                    service.lastWindowEventTime(),
-                    timeoutMs = config.swipeAwaitWindowTimeoutMs
+            legacyAwait(service, service.lastWindowEventTime(), config.swipeAwaitWindowTimeoutMs
             )
         } else if (ok) {
-            delay(config.swipeAwaitWindowTimeoutMs)
+            legacyDelay(config.swipeAwaitWindowTimeoutMs)
         }
         return ok
     }
@@ -1043,12 +1276,6 @@ class ActionExecutor(
             return true
         }
 
-        // 定屏输入失败时回退到前台直接输入。
-        if (hasDisplayId && runDirectInputText(-1, text)) {
-            val via = if (isAsciiOnly) "direct_input_fallback" else "direct_input_foreground_fallback"
-            logShizukuTypeStage(onLog, "final", "ok", "via=$via")
-            return true
-        }
         logShizukuTypeStage(onLog, "final", "fail", if (isAsciiOnly) "ascii_all_failed" else "non_ascii_all_failed")
         return false
     }

@@ -57,7 +57,9 @@ fun TaskScreen(navController: NavHostController, runId: String, resultPage: Bool
         TaskStatus.PAUSE_REQUESTED -> R.string.ui_v2_pause_requested
         TaskStatus.PAUSED -> R.string.ui_v2_paused
         TaskStatus.SUCCEEDED -> R.string.ui_v2_success
+        TaskStatus.MODEL_REPORTED_COMPLETE -> R.string.ui_v2_model_reported_completion
         TaskStatus.CANCELLED -> R.string.ui_v2_cancelled
+        TaskStatus.STOP -> R.string.ui_v2_stopped
         else -> R.string.ui_v2_failed
     })
     LaunchedEffect(runId, status, resultPage) {
@@ -93,7 +95,7 @@ fun TaskScreen(navController: NavHostController, runId: String, resultPage: Bool
                     item {
                         val shape = RoundedCornerShape(dimensionResource(DesignR.dimen.aries_card_radius))
                         Box(Modifier.size(dimensionResource(DesignR.dimen.aries_brand_size)).ariesGlass(shape), contentAlignment = Alignment.Center) {
-                            Icon(if (status == TaskStatus.SUCCEEDED) Lucide.CircleCheck else if (status.isTerminal) Lucide.CircleX else Lucide.Activity,
+                            Icon(if (status == TaskStatus.SUCCEEDED || status == TaskStatus.MODEL_REPORTED_COMPLETE) Lucide.CircleCheck else if (status.isTerminal) Lucide.CircleX else Lucide.Activity,
                                 null, Modifier.size(dimensionResource(DesignR.dimen.aries_brand_icon)),
                                 tint = if (status == TaskStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                         }
@@ -111,7 +113,7 @@ fun TaskScreen(navController: NavHostController, runId: String, resultPage: Bool
                 item {
                     AriesGlassCard(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                            Icon(if (status == TaskStatus.SUCCEEDED) Lucide.CircleCheck else Lucide.Activity, null,
+                            Icon(if (status == TaskStatus.SUCCEEDED || status == TaskStatus.MODEL_REPORTED_COMPLETE) Lucide.CircleCheck else Lucide.Activity, null,
                                 Modifier.size(dimensionResource(DesignR.dimen.aries_suggestion_icon)), tint = MaterialTheme.colorScheme.primary)
                             Text(statusLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }

@@ -1,5 +1,6 @@
 package com.ai.phoneagent.core.designsystem.theme.glass
 
+import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,17 +90,26 @@ internal fun Modifier.ariesActionGlass(
         }
     }
     return surface.clip(shape)
+        .then(if (enabled) Modifier.ariesLightActionBoundary(shape) else Modifier)
         .then(if (enabled) press.actionHighlightModifier(shape, style.glassHighlight) else Modifier)
         .then(if (enabled && observeGestures) press.gestureModifier else Modifier)
 }
 
-/** 实色主操作只绘制渐变与有界高光，不再叠加实时模糊。 */
+/** 在亮色界面为浅色交互控件补充轮廓。 */
+@Composable
+fun Modifier.ariesLightActionBoundary(shape: Shape): Modifier {
+    val style = ariesActionStyle()
+    return if (style.isDark) this else border(dimensionResource(R.dimen.aries_hairline), style.boundaryColor, shape)
+}
+
+/** 实色主操作绘制渐变、轮廓与有界高光。 */
 @Composable
 fun Modifier.ariesPrimaryActionSurface(shape: Shape, press: AriesPressState, brush: Brush): Modifier {
     val style = ariesActionStyle()
     return clip(shape).drawWithCache {
         val path = ariesOutlinePath(shape.createOutline(size, layoutDirection, this))
         onDrawBehind { drawPath(path, brush) }
-    }.then(press.actionHighlightModifier(shape, style.glassHighlight.copy(alpha = style.pressHighlightAlpha)))
+    }.ariesLightActionBoundary(shape)
+        .then(press.actionHighlightModifier(shape, style.glassHighlight.copy(alpha = style.pressHighlightAlpha)))
         .then(press.gestureModifier)
 }

@@ -1,4 +1,4 @@
-package com.ai.phoneagent.ui.components.markdown
+﻿package com.ai.phoneagent.ui.components.markdown
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -449,7 +449,6 @@ private fun HtmlTable(table: Element) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ─── 行内 HTML 树的 AnnotatedString 构建器 ───
-// ─────────────────────────────────────────────────────────────────────────────
 
 private fun buildHtmlAnnotatedString(
     element: Element,
@@ -551,7 +550,10 @@ private fun parseCssColor(value: String): Color? = try {
         }
         else -> Color(android.graphics.Color.parseColor(value))
     }
-} catch (_: Exception) { null }
+} catch (_: IllegalArgumentException) {
+    null
+}
 
 private fun isStyleBold(style: String): Boolean =
-    style.contains("font-weight\\s*:\\s*(bold|700|800|900)".toRegex(RegexOption.IGNORE_CASE))
+    style.contains("(font-weight\\s*:\\s*(bold|700|800|900))".toRegex(RegexOption.IGNORE_CASE))
+

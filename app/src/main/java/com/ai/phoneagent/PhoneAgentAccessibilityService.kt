@@ -31,6 +31,9 @@ import android.util.Log
 import com.ai.phoneagent.BuildConfig
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.ai.phoneagent.core.automation.ScreenSnapshot
+import com.ai.phoneagent.core.automation.buildScreenSnapshot
+import com.ai.phoneagent.core.automation.screenId
 import com.ai.phoneagent.core.cache.ScreenshotOverlayGuard
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
@@ -645,6 +648,82 @@ class PhoneAgentAccessibilityService : AccessibilityService() {
 
     fun dumpUiTree(maxNodes: Int = 30): String {
         return dumpUiTreeXml(maxNodes = maxNodes, detail = "summary")
+    }
+
+    /**
+     * 结构化屏幕快照 — 模型对元素的寻址输入（元素 ID + fingerprint）。
+     *
+     * 虚拟屏模式：虚拟屏树不可用时返回退化快照（screenId 为虚拟屏，正文为空），
+     * 模型以虚拟屏兜底的可视方式继续（由 [UiAutomationAgent] 决定）。
+     */
+    fun getScreenSnapshot(
+        screenW: Int,
+        screenH: Int,
+        appLabel: String?,
+        previousKeys: Set<String>?,
+        background: Boolean = false,
+        index: Int = 0,
+    ): ScreenSnapshot {
+        if (background) return emptySnapshot(appLabel, true, index)
+        val root = targetRoot(0) ?: return emptySnapshot(appLabel, false, index)
+        val pkg = root.packageName?.toString()?.takeIf(String::isNotBlank)
+        val resolvedLabel = appLabel?.takeIf(String::isNotBlank) ?: pkg?.let(::resolveAppLabel)
+        val sid = screenId(false, if (index == 0) 1 else index)
+        val snapshot = buildScreenSnapshot(
+            root = root,
+            screenId = sid,
+            appLabel = resolvedLabel,
+            packageName = pkg ?: "",
+            screenWidth = screenW,
+            screenHeight = screenH,
+            keyboardShown = null,
+            previousKeys = previousKeys,
+            sensitiveWords = emptyList(),
+        )
+        if (snapshot.text.isBlank() || snapshot.elements.isEmpty()) return emptySnapshot(resolvedLabel, false, index)
+        return snapshot
+    }
+
+    /** 解析应用显示名；失败返回 null。 */
+    private fun resolveAppLabel(packageName: String): String? = runCatching {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
+    }.getOrNull()
+
+    private fun emptySnapshot(appLabel: String?, background: Boolean, index: Int): ScreenSnapshot {
+        val sid = screenId(background, if (index == 0) 1 else index)
+        return ScreenSnapshot(
+            screenId = sid,
+            appLabel = appLabel,
+            text = "",
+            elements = emptyList(),
+            keys = emptySet(),
+            poorTree = true,
+            hidden = 0,
+        )
+    }
+
+    internal fun targetRoot(displayId: Int): AccessibilityNodeInfo? {
+        val windows = getWindowsOnAllDisplays()[displayId].orEmpty()
+        if (windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && it.isFocused }) {
+            return null
+        }
+        val applicationWindows = windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        val window = applicationWindows.firstOrNull { it.isActive || it.isFocused }
+                ?: applicationWindows.firstOrNull()
+        return window?.root
+    }
+
+    internal fun hasAutomationInputFocus(displayId: Int): Boolean {
+        val root = targetRoot(displayId) ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return !focused.isPassword && isTextInputCapable(focused) && belongsToRootPackage(focused, root)
+    }
+
+    internal fun setAutomationFocusedText(displayId: Int, text: String): Boolean {
+        val root = targetRoot(displayId) ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return !focused.isPassword && isTextInputCapable(focused) && belongsToRootPackage(focused, root) &&
+                trySetTextOnNode(focused, text)
     }
 
     fun setTextOnFocused(text: String): Boolean {

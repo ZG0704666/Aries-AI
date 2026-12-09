@@ -39,6 +39,8 @@ import com.ai.phoneagent.core.automation.AutomationInstructionRequest
 import com.ai.phoneagent.core.automation.AutomationLogBridge
 import com.ai.phoneagent.core.cache.ScreenshotOverlayGuard
 import com.ai.phoneagent.core.config.AgentConfiguration
+import com.ai.phoneagent.core.security.SafetyPolicies
+import com.ai.phoneagent.core.security.SafetyPolicyStore
 import com.ai.phoneagent.core.tools.AppPackageManager
 import com.ai.phoneagent.core.tools.ToolRegistration
 import com.ai.phoneagent.data.preferences.AppPreferencesRepository
@@ -619,8 +621,22 @@ class AutomationViewModel(
             }
     }
 
-    private fun saveRunResult(success: Boolean, message: String, steps: Int, logText: String, cancelled: Boolean = false) {
-        val status = if (cancelled) TaskStatus.CANCELLED else if (success) TaskStatus.SUCCEEDED else TaskStatus.FAILED
+    private fun saveRunResult(
+        success: Boolean,
+        message: String,
+        steps: Int,
+        logText: String,
+        cancelled: Boolean = false,
+        stopped: Boolean = false,
+        modelReportedCompletion: Boolean = false,
+    ) {
+        val status = when {
+            cancelled -> TaskStatus.CANCELLED
+            stopped -> TaskStatus.STOP
+            modelReportedCompletion -> TaskStatus.MODEL_REPORTED_COMPLETE
+            success -> TaskStatus.SUCCEEDED
+            else -> TaskStatus.FAILED
+        }
         mutableTask.update { it?.copy(status = status, message = message, steps = steps, log = logText) }
         val snapshot = mutableTask.value
         viewModelScope.launch {
@@ -764,6 +780,10 @@ class AutomationViewModel(
 
     fun startAgent() {
         if (agentJob != null) return
+        val automationStartedAt = android.os.SystemClock.elapsedRealtime()
+
+        // 安全策略连接到用户开关（P2）：autoApprove 复用 VirtualDisplayConfig 中的开关。
+        SafetyPolicyStore.current = SafetyPolicies(autoApprove = autoApprove)
 
         val task = taskText.trim()
         if (task.isBlank()) {
@@ -858,7 +878,8 @@ class AutomationViewModel(
             appendLog("Shizuku 未就绪，已自动回退到无障碍执行")
         }
 
-        mutableTask.value = TaskSnapshot(requestedRunId ?: java.util.UUID.randomUUID().toString(), task, System.currentTimeMillis())
+        val runId = requestedRunId ?: java.util.UUID.randomUUID().toString()
+        mutableTask.value = TaskSnapshot(runId, task, System.currentTimeMillis())
         requestedRunId = null
         logText = ""
         val modeText = if (isBackgroundMode) "后台虚拟屏模式" else "前端执行模式"
@@ -932,7 +953,6 @@ class AutomationViewModel(
                     val agent =
                         UiAutomationAgent(
                             appContext = appContext,
-                            appPreferencesRepository = appPrefsRepository,
                             config = config,
                             automationOverlay = automationOverlay,
                             appPackageManager = appPackageManager,
@@ -949,6 +969,9 @@ class AutomationViewModel(
                             model = model,
                             useThirdPartyApi = useThirdPartyApi,
                             task = task,
+                            runId = runId,
+                            startedAt = automationStartedAt,
+                            useLocalModel = localModelEnabled,
                             service = svc,
                             control =
                                 object : UiAutomationAgent.Control {
@@ -1009,10 +1032,14 @@ class AutomationViewModel(
                             },
                         )
                     appendLog("结束：${result.message}（steps=${result.steps}）")
-                    automationOverlay.complete(result.message, result.success)
+                    val overlayMessage = if (result.modelReportedCompletion) {
+                        appContext.getString(R.string.ui_v2_model_reported_completion)
+                    } else result.message
+                    automationOverlay.complete(overlayMessage, result.success)
 
                     val finalLog = withContext(Dispatchers.Main) { logText }
-                    saveRunResult(result.success, result.message, result.steps, finalLog)
+                    saveRunResult(result.success, result.message, result.steps, finalLog, stopped = result.stopped,
+                        modelReportedCompletion = result.modelReportedCompletion)
                 } catch (e: Exception) {
                     if (e is CancellationException) {
                         appendLog("已停止")
@@ -1091,7 +1118,7 @@ class AutomationViewModel(
             VirtualDisplayController.shouldUseVirtualDisplay ||
             VirtualDisplayController.isVirtualDisplayStarted()
         ) {
-            VirtualDisplayController.cleanupAsync(appContext)
+            if (!hadRunning) VirtualDisplayController.cleanupAsync(appContext)
             updateVirtualDisplayStatus()
         }
         checkAccessibilityStatus()

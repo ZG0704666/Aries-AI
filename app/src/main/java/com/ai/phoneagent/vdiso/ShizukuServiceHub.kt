@@ -60,6 +60,26 @@ object ShizukuServiceHub {
         return asInterface.invoke(null, binder)
     }
 
+    internal data class DisplayTask(val taskId: Int, val packageName: String)
+
+    internal fun foregroundTaskOnDisplay(displayId: Int): DisplayTask? = runCatching {
+        val manager = getActivityTaskManager()
+        val method = manager.javaClass.methods.filter { it.name == "getTasks" }.firstOrNull { candidate ->
+            val parameters = candidate.parameterTypes
+            parameters.size in 1..4 && parameters[0] == Int::class.javaPrimitiveType &&
+                    parameters.drop(1).withIndex().all { (index, type) ->
+                        type == if (index == 2) Int::class.javaPrimitiveType else Boolean::class.javaPrimitiveType
+                    }
+        } ?: return null
+        val arguments = arrayOf<Any>(50, false, false, displayId).take(method.parameterCount).toTypedArray()
+        val tasks = method.invoke(manager, *arguments) as? List<*> ?: return null
+        tasks.filterIsInstance<android.app.ActivityManager.RunningTaskInfo>().firstNotNullOfOrNull { task ->
+            val observedDisplayId = task.javaClass.getField("displayId").getInt(task)
+            val component = task.topActivity
+            if (observedDisplayId == displayId && component != null) DisplayTask(task.taskId, component.packageName) else null
+        }
+    }.getOrNull()
+
     fun getWindowManager(): Any {
         val binder = getService("window")
         val stub = Class.forName("android.view.IWindowManager\$Stub")

@@ -40,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import com.ai.phoneagent.core.designsystem.theme.ariesActionStyle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.integerResource
 import androidx.compose.ui.semantics.semantics
@@ -239,22 +240,23 @@ fun HomeScreen(
                     Box(Modifier.fillMaxSize().clipToBounds()) {
                         transcriptPaneContent(navRegion, bottomOverlayHeight, spacingMd, spacingXxxs)
                     }
+                    val composerScrim = ariesActionStyle().homeComposerScrim
+                    val hasTintedScrim = composerScrim != Color.Unspecified
+                    val fadeColor = if (hasTintedScrim) composerScrim else MaterialTheme.colorScheme.background
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(bottomFadeHeight + bottomOverlayHeight)
                             .background(
-                                // 越往下越深：输入栏是液态玻璃，必须由渐变承接住下方的
-                                // 背景文字，否则滚动内容会透过玻璃与前景混在一起。
-                                // stops 前移 + 中段加深：键盘/输入态时下半屏近乎不透明。
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
-                                        0f to Color.Transparent,
-                                        0.22f to MaterialTheme.colorScheme.background.copy(alpha = 0.32f),
-                                        0.45f to MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                                        0.68f to MaterialTheme.colorScheme.background.copy(alpha = 0.93f),
-                                        1f to MaterialTheme.colorScheme.background.copy(alpha = 0.97f),
+                                        0f to if (hasTintedScrim) fadeColor.copy(alpha = 0f) else Color.Transparent,
+                                        0.22f to fadeColor.copy(alpha = 0.32f),
+                                        0.45f to fadeColor.copy(alpha = 0.72f),
+                                        0.68f to fadeColor.copy(alpha = 0.93f),
+                                        1f to if (hasTintedScrim) MaterialTheme.colorScheme.background
+                                            else fadeColor.copy(alpha = 0.97f),
                                     ),
                                 ),
                             ),
