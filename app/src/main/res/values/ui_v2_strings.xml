@@ -32,8 +32,10 @@
 <string name="ui_v2_pause_requested">正在等待当前步骤结束</string>
 <string name="ui_v2_paused">已暂停</string>
 <string name="ui_v2_success">任务已完成</string>
+<string name="ui_v2_model_reported_completion">模型报告已完成 · 待核验</string>
 <string name="ui_v2_failed">任务未完成</string>
 <string name="ui_v2_cancelled">任务已取消</string>
+<string name="ui_v2_stopped">任务已自动终止</string>
 <string name="ui_v2_step">第 %1$d 步</string>
 <string name="ui_v2_pause">暂停</string>
 <string name="ui_v2_resume">继续</string>

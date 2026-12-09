@@ -31,7 +31,13 @@ data class AriesActionStyle(
     val homeGlowEnd: Color,
     val pressHighlightAlpha: Float,
     val isDark: Boolean,
-)
+    val homeComposerScrim: Color = Color.Unspecified,
+) {
+    val boundaryColor: Color
+        get() = if (isDark) Color.Transparent else if (onGradient.luminance() <= 0.10f) {
+            interpolate(onGradient, gradientStart, 0.30f)
+        } else Color.Black
+}
 
 val LocalAriesActionStyle = staticCompositionLocalOf<AriesActionStyle?> { null }
 
@@ -73,6 +79,9 @@ internal fun createStaticAriesActionStyle(
         homeGlowEnd = context.requireThemeColor(resources.homeGlowEnd),
         pressHighlightAlpha = context.themeFloat(R.dimen.aries_action_press_highlight_alpha),
         isDark = isDark,
+        homeComposerScrim = if (!isDark && themeColorStyle == ThemeColorStyle.FOREST) {
+            context.requireThemeColor(R.color.aries_action_forest_home_composer_scrim)
+        } else Color.Unspecified,
     )
 }
 

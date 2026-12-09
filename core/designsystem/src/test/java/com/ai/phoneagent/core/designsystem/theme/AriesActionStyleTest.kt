@@ -26,21 +26,45 @@ class AriesActionStyleTest {
     val composeRule = createComposeRule()
 
     @Test
+    fun `only light forest provides a tinted home composer scrim`() {
+        for (palette in ThemeColorStyle.entries.filterNot { it.isDynamic }) {
+            val light = createStaticAriesActionStyle(themedContext(false), palette, isDark = false)
+            val dark = createStaticAriesActionStyle(themedContext(true), palette, isDark = true)
+            assertEquals(if (palette == ThemeColorStyle.FOREST) Color(0xFFF4F7EB) else Color.Unspecified, light.homeComposerScrim)
+            assertEquals(Color.Unspecified, dark.homeComposerScrim)
+        }
+    }
+
+    @Test
+    fun `light action outlines remain visible against white for every fixed palette`() {
+        for (palette in ThemeColorStyle.entries.filterNot { it.isDynamic }) {
+            val light = createStaticAriesActionStyle(themedContext(false), palette, isDark = false)
+            val dark = createStaticAriesActionStyle(themedContext(true), palette, isDark = true)
+            if (palette != ThemeColorStyle.FOREST) {
+                assertEquals(light.gradientStart, dark.gradientStart)
+                assertEquals(light.gradientEnd, dark.gradientEnd)
+            }
+            assertTrue(light.boundaryColor.luminance() <= 0.30f)
+        }
+    }
+
+    @Test
     fun `fixed palettes expose the requested resource backed gradients`() {
         val lightContext = themedContext(isDark = false)
         val darkContext = themedContext(isDark = true)
         val expected =
             listOf(
-                Triple(ThemeColorStyle.DEFAULT, 0xFF006C84L to 0xFFA3485EL, 0xFF8CDDEBL to 0xFFFED3DDL),
-                Triple(ThemeColorStyle.OCEAN, 0xFF005EA6L to 0xFF00778AL, 0xFF68C0FFL to 0xFFA6F0FDL),
-                Triple(ThemeColorStyle.FOREST, 0xFF5E7420L to 0xFF276878L, 0xFFF6FBD3L to 0xFFAFE8F9L),
-                Triple(ThemeColorStyle.SUNSET, 0xFF005A6AL to 0xFF00788CL, 0xFFB5EFFAL to 0xFFFEFEFEL),
-                Triple(ThemeColorStyle.ROSE, 0xFF963D69L to 0xFF77519BL, 0xFFF2AECFL to 0xFFD4C5ECL),
+                ThemeColorStyle.DEFAULT to (0xFF8CDDEBL to 0xFFFED3DDL),
+                ThemeColorStyle.OCEAN to (0xFF68C0FFL to 0xFFA6F0FDL),
+                ThemeColorStyle.FOREST to (0xFFF6FBD3L to 0xFFAFE8F9L),
+                ThemeColorStyle.SUNSET to (0xFFB5EFFAL to 0xFFFEFEFEL),
+                ThemeColorStyle.ROSE to (0xFFF2AECFL to 0xFFD4C5ECL),
             )
 
-        expected.forEach { (style, lightPair, darkPair) ->
+        expected.forEach { (style, darkPair) ->
             val light = createStaticAriesActionStyle(lightContext, style, isDark = false)
             val dark = createStaticAriesActionStyle(darkContext, style, isDark = true)
+            val lightPair = if (style == ThemeColorStyle.FOREST) (0xFFB6CC79L to 0xFF73C9DCL) else darkPair
             assertEquals(Color(lightPair.first), light.gradientStart)
             assertEquals(Color(lightPair.second), light.gradientEnd)
             assertEquals(Color(darkPair.first), dark.gradientStart)
@@ -95,7 +119,7 @@ class AriesActionStyleTest {
     }
 
     @Test
-    fun `forced light app mode selects light resources while system is dark`() {
+    fun `forced light app mode shares accents while keeping white surfaces`() {
         val systemContext = ApplicationProvider.getApplicationContext<Context>()
         systemContext.resources.configuration.uiMode =
             (systemContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
@@ -103,21 +127,26 @@ class AriesActionStyleTest {
 
         var capturedLightStyle: AriesActionStyle? = null
         var capturedLightPrimary: Color? = null
+        var capturedBackground: Color? = null
+        var capturedSurface: Color? = null
         composeRule.setContent {
             AriesMaterialTheme(themeMode = ThemeMode.LIGHT, themeColorStyle = ThemeColorStyle.DEFAULT) {
                 val actionStyle = LocalAriesActionStyle.current
-                val primary = MaterialTheme.colorScheme.primary
+                val scheme = MaterialTheme.colorScheme
                 SideEffect {
                     capturedLightStyle = actionStyle
-                    capturedLightPrimary = primary
+                    capturedLightPrimary = scheme.primary
+                    capturedBackground = scheme.background
+                    capturedSurface = scheme.surface
                 }
             }
         }
         composeRule.waitForIdle()
         assertEquals(false, capturedLightStyle?.isDark)
-        assertEquals(Color(0xFF006C84), capturedLightStyle?.gradientStart)
+        assertEquals(Color(0xFF8CDDEB), capturedLightStyle?.gradientStart)
         assertEquals(themedContext(false).ariesThemeColor(R.color.m3t_primary), capturedLightPrimary)
-
+        assertEquals(Color.White, capturedBackground)
+        assertEquals(Color.White, capturedSurface)
     }
 
     @Test
@@ -161,7 +190,7 @@ class AriesActionStyleTest {
     }
 
     @Test
-    fun `accent preview uses requested light resources while system is dark`() {
+    fun `accent preview shares colors in forced light mode while system is dark`() {
         val systemContext = ApplicationProvider.getApplicationContext<Context>()
         systemContext.resources.configuration.uiMode =
             (systemContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
@@ -172,8 +201,8 @@ class AriesActionStyleTest {
             SideEffect { preview = colors }
         }
         composeRule.waitForIdle()
-        assertEquals(Color(0xFF006C84), preview?.primary)
-        assertEquals(Color(0xFFA3485E), preview?.secondary)
+        assertEquals(Color(0xFF8CDDEB), preview?.primary)
+        assertEquals(Color(0xFFFED3DD), preview?.secondary)
     }
 
     @Test
@@ -206,35 +235,21 @@ class AriesActionStyleTest {
                 surfaceTint = Color(0xFF123456),
             )
 
-        val legacyTints =
-            mapOf(
-                ThemeAccent.OCEAN to Color(0xFF006495),
-                ThemeAccent.FOREST to Color(0xFF5E7420),
-                ThemeAccent.SUNSET to Color(0xFF005A6A),
-                ThemeAccent.ROSE to Color(0xFF9C415D),
-            )
-        legacyTints.forEach { (accent, legacyTint) ->
-            val styled = base.applyThemeAccent(accent, context)
-            assertEquals(base.background, styled.background)
-            assertEquals(base.surface, styled.surface)
-            assertEquals(base.outline, styled.outline)
-            assertEquals(legacyTint, styled.surfaceTint)
-        }
-
-        val darkContext = themedContext(isDark = true)
-        val legacyDarkTints =
+        val sharedTints =
             mapOf(
                 ThemeAccent.OCEAN to Color(0xFF8CCFFF),
                 ThemeAccent.FOREST to Color(0xFFD9E9B0),
                 ThemeAccent.SUNSET to Color(0xFFB5EFFA),
                 ThemeAccent.ROSE to Color(0xFFFFB1C5),
             )
-        legacyDarkTints.forEach { (accent, legacyTint) ->
-            val styled = base.applyThemeAccent(accent, darkContext)
-            assertEquals(base.background, styled.background)
-            assertEquals(base.surface, styled.surface)
-            assertEquals(base.outline, styled.outline)
-            assertEquals(legacyTint, styled.surfaceTint)
+        for (resourceContext in listOf(context, themedContext(isDark = true))) {
+            sharedTints.forEach { (accent, tint) ->
+                val styled = base.applyThemeAccent(accent, resourceContext)
+                assertEquals(base.background, styled.background)
+                assertEquals(base.surface, styled.surface)
+                assertEquals(base.outline, styled.outline)
+                assertEquals(tint, styled.surfaceTint)
+            }
         }
     }
 

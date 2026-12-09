@@ -3,6 +3,9 @@ package com.ai.phoneagent.ui.inputbar
 import com.ai.phoneagent.R
 import com.ai.phoneagent.core.designsystem.theme.LocalAriesBackdrop
 import com.ai.phoneagent.core.designsystem.theme.ariesGlass
+import com.ai.phoneagent.core.designsystem.theme.ariesActionStyle
+import com.ai.phoneagent.core.designsystem.theme.gradientBrush
+import com.ai.phoneagent.core.designsystem.theme.glass.ariesLightActionBoundary
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ScanLine
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -89,6 +92,7 @@ fun InputBar(
     onUpdateCancelState: (progress: Float, isCancelling: Boolean) -> Unit = { _, _ -> }
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val actionStyle = ariesActionStyle()
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -147,7 +151,7 @@ fun InputBar(
         targetValue =
             when {
                 isGenerating -> colorScheme.onError
-                canSubmit -> colorScheme.onPrimary
+                canSubmit -> actionStyle.onGradient
                 else -> colorScheme.onSurface
             },
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
@@ -196,7 +200,7 @@ fun InputBar(
             horizontalArrangement = Arrangement.spacedBy(spacingXs)) {
             TextButton(onClick = { onAgentToggle(!agentModeEnabled) },
                 contentPadding = PaddingValues(horizontal = spacingSm),
-                colors = ButtonDefaults.textButtonColors(contentColor = colorScheme.primary)) {
+                colors = ButtonDefaults.textButtonColors(contentColor = if (actionStyle.isDark) colorScheme.primary else actionStyle.boundaryColor)) {
                 Icon(Lucide.ScanLine, null, Modifier.size(dimensionResource(com.ai.phoneagent.core.designsystem.R.dimen.aries_nav_icon)))
                 Spacer(Modifier.width(spacingXs))
                 Text(stringResource(if (agentModeEnabled) R.string.ui_v2_agent_on else R.string.ui_v2_agent_off), style = MaterialTheme.typography.labelSmall)
@@ -543,6 +547,7 @@ fun InputBar(
                                         else Modifier
                                     ),
                                 containerColor = sendContainerColor, contentColor = sendContentColor,
+                                brush = if (canSubmit && !isGenerating) actionStyle.gradientBrush() else null,
                             ) {
                                 if (showAssistantEntry) Icon(Lucide.Mic, stringResource(R.string.voice_input), Modifier.size(iconSize))
                                 else Icon(painterResource(if (isGenerating) R.drawable.ic_stop_24 else R.drawable.ic_send_24),
@@ -685,7 +690,8 @@ private fun PrimaryInputBarActionButton(
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(brush = brush ?: Brush.linearGradient(listOf(containerColor, containerColor)))
+            .then(if (brush != null) Modifier.background(brush).ariesLightActionBoundary(CircleShape)
+                else Modifier.background(containerColor))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

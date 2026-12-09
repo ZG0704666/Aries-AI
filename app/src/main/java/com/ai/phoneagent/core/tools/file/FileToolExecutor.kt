@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Aries AI - Android UI Automation Framework
  * Copyright (C) 2025-2026 ZG0704666
  *
@@ -648,3 +648,4 @@ fun registerFileTools(handler: AIToolHandler, executor: FileToolExecutor) {
 
     if (BuildConfig.DEBUG) Log.d("FileTools", "文件系统工具注册完成")
 }
+

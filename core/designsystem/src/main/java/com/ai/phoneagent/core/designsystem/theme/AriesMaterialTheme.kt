@@ -84,12 +84,8 @@ fun AriesMaterialTheme(
 
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val themeResourceContext = remember(context, configuration, darkTheme) {
-        val themedConfiguration = Configuration(configuration).apply {
-            val nightMode = if (darkTheme) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightMode
-        }
-        context.createConfigurationContext(themedConfiguration)
+    val tokenResourceContext = remember(context, configuration, darkTheme) {
+        context.withNightMode(configuration, isDark = darkTheme)
     }
 
     val effectiveThemeColorStyle =
@@ -102,13 +98,29 @@ fun AriesMaterialTheme(
     // 2. 基础配色方案：动态取色或基于资源的预设风格
     val baseColorScheme: ColorScheme = when {
         effectiveThemeColorStyle.isDynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            val accents = dynamicDarkColorScheme(context)
+            if (darkTheme) accents else dynamicLightColorScheme(context).copy(
+                primary = accents.primary,
+                onPrimary = accents.onPrimary,
+                primaryContainer = accents.primaryContainer,
+                onPrimaryContainer = accents.onPrimaryContainer,
+                inversePrimary = accents.inversePrimary,
+                secondary = accents.secondary,
+                onSecondary = accents.onSecondary,
+                secondaryContainer = accents.secondaryContainer,
+                onSecondaryContainer = accents.onSecondaryContainer,
+                tertiary = accents.tertiary,
+                onTertiary = accents.onTertiary,
+                tertiaryContainer = accents.tertiaryContainer,
+                onTertiaryContainer = accents.onTertiaryContainer,
+                surfaceTint = accents.surfaceTint,
+            )
         }
         darkTheme -> {
-            buildDarkTokenColorScheme(themeResourceContext)
+            buildDarkTokenColorScheme(tokenResourceContext)
         }
         else -> {
-            buildLightTokenColorScheme(themeResourceContext)
+            buildLightTokenColorScheme(tokenResourceContext)
         }
     }
 
@@ -119,9 +131,9 @@ fun AriesMaterialTheme(
             baseColorScheme
                 .applyThemeAccent(
                     themeAccent = effectiveThemeColorStyle.accentOrDefault,
-                    context = themeResourceContext,
+                    context = tokenResourceContext,
                 )
-                .applyTokenSurfaceLadder(themeResourceContext)
+                .applyTokenSurfaceLadder(tokenResourceContext)
         }
 
     val colorScheme: ColorScheme = if (darkTheme && amoledDark) {
@@ -155,7 +167,7 @@ fun AriesMaterialTheme(
     val actionStyle = if (effectiveThemeColorStyle.isDynamic) {
         createDynamicAriesActionStyle(context, colorScheme, darkTheme)
     } else {
-        createStaticAriesActionStyle(themeResourceContext, effectiveThemeColorStyle, darkTheme)
+        createStaticAriesActionStyle(tokenResourceContext, effectiveThemeColorStyle, darkTheme)
     }
 
     // 4. 字号缩放 + 字体族：更新全部 M3 字号文本样式

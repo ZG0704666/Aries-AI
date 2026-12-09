@@ -23,6 +23,7 @@ class TaskCompatibilityTest {
         assertFalse(TaskStatus.RUNNING.isTerminal)
         assertTrue(TaskStatus.CANCELLED.isTerminal)
         assertTrue(TaskStatus.SUCCEEDED.isTerminal)
+        assertTrue(TaskStatus.MODEL_REPORTED_COMPLETE.isTerminal)
         assertTrue(TaskStatus.FAILED.isTerminal)
     }
 

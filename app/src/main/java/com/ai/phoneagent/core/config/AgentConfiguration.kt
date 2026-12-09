@@ -61,6 +61,9 @@ data class AgentConfiguration(
      * - 跨应用复杂流程可上调，但建议同时配合日志截断与上下文管理参数。
      */
     val maxSteps: Int = 100,
+
+    /** 任务空闲超时（ms）：连续无操作达到该时长自动终止（借鉴参考项目 [phone.PhoneTasks] idle）。0 = 不自动终止。 */
+    val idleTimeoutMs: Long = 180_000L,
     
     /**
      * 每步之间的基础延迟 (ms)。
